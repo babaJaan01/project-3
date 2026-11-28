@@ -1,10 +1,10 @@
 // Native Quarto/Typst styling: no external fonts, images or design packages.
-#set document(title: "Where to Find the Best Breakfast and Coffee in New Orleans", author: "Shayaan Tanveer")
+#set document(title: "Customer Segmentation and a \$1M Marketing Plan", author: "Shayaan Tanveer")
 #set text(fill: rgb("#1F2937"))
 #set par(justify: false, leading: 0.6em)
 #set text(hyphenate: false)
 #set page(
-  header: text(size: 8pt, fill: rgb("#6B7280"))[MATH 167R / YELP NEW ORLEANS],
+  header: text(size: 8pt, fill: rgb("#6B7280"))[MATH 167R / PROJECT 3],
   footer: context grid(columns: (1fr, auto),
     text(size: 8pt, fill: rgb("#6B7280"))[Shayaan Tanveer],
     text(size: 8pt, fill: rgb("#6B7280"))[#counter(page).display() / #counter(page).final().first()]),

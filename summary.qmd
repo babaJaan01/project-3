@@ -1,0 +1,126 @@
+---
+title: "Customer Segmentation, Retention and a $1 Million Marketing Plan"
+subtitle: "dunnhumby Complete Journey · MATH 167R Project 3 · Shayaan Tanveer"
+format:
+  typst:
+    toc: false
+    papersize: us-letter
+    margin:
+      x: 0.7in
+      y: 0.55in
+    fontsize: 10.5pt
+    mainfont: "Helvetica Neue"
+    number-sections: false
+    output-file: customer_segmentation_project.pdf
+    include-in-header: report-style.typ
+execute:
+  echo: false
+  warning: false
+  message: false
+knitr:
+  opts_chunk:
+    dev: png
+    results: asis
+---
+
+```{r}
+#| include: false
+# Reads tables written by customer_segmentation_project.qmd (run that first).
+library(dplyr)
+library(scales)
+tbl <- function(df, ...) cat(knitr::kable(df, format = "pipe", ...), sep = "\n")
+budget <- read.csv("results/budget.csv")
+profile <- read.csv("results/cluster_profile.csv")
+models <- read.csv("results/model_compare.csv")
+variance <- read.csv("results/pca_variance.csv")
+k <- setNames(read.csv("results/key_numbers.csv")$value, read.csv("results/key_numbers.csv")$name)
+```
+
+> **What kinds of customers do we have, which ones will return, and how should we spend a $1,000,000 marketing budget on them?**
+
+```{=typst}
+#result-card([Biggest share of the budget], [Deal-Driven Shoppers · 35%])
+#result-card([Revenue to protect], [Core Loyal · 74% of sales])
+#result-card([Return model, test AUC], [0.91])
+```
+
+## Executive summary
+
+I built one row per household from Jan–Sep 2017 (`r format(k[["households"]], big.mark = ",")` households, the full 1.47M-row transaction file) and asked whether each one shopped again in Oct–Dec. **`r percent(k[["retention"]], 0.1)` did**, so whether a household returns is not the main question. The real differences are in value and in how people respond to marketing. PCA shows that behavior mainly varies along an *engagement/value* axis and a *deal-driven vs. full-price* axis. K-means on the first four components gives four segments. A logistic regression predicts return on held-out households with an AUC of `r round(k[["auc"]], 2)`, and almost all of its signal comes from recency and trip frequency.
+
+**My recommendation:** do not split the money equally. Put the most into the **Deal-Driven Shoppers**, who have room to grow and respond to promotions. Protect the **Core Loyal** households with rewards rather than discounts. Cross-sell to **Full-Price Convenience** shoppers. Give the **Lapsing** group only a low-cost win-back. Hold out 10% of each segment as a control so the lift can be measured.
+
+## The $1,000,000 allocation
+
+```{r}
+budget |>
+  transmute(Segment = segment, Customers = customers,
+            `Pred. return` = percent(predicted_return, 0.1),
+            `Avg spend (9 mo)` = dollar(q1_q3_spend_per_hh, 1),
+            `Share of sales` = percent(segment_sales / sum(segment_sales), 1),
+            Allocation = dollar(amount),
+            `%` = percent(percent, 0.1),
+            `Per HH` = dollar(per_household, 1)) |>
+  bind_rows(tibble(Segment = "**Total**", Customers = sum(budget$customers),
+                   Allocation = "**$1,000,000**", `%` = "**100%**")) |>
+  mutate(across(everything(), \(x) coalesce(as.character(x), ""))) |>
+  tbl()
+```
+
+- **Deal-Driven (35%):** they return (96%) but spend about a quarter of what Core Loyal households spend, and they take the most discounts, so targeted coupons are the lever most likely to move them.
+- **Core Loyal (32.5%):** 36% of households and 74% of sales, so they are too valuable to ignore. But at 99% return they would come back anyway, so the money buys loyalty rewards, not deep discounts, and they get less per household than the growth segments.
+- **Full-Price Convenience (25%):** similar value to Deal-Driven, but they rarely use discounts and shop pharmacy/GM, so the spend goes to cheaper cross-sell messages into grocery and produce.
+- **Lapsing (7.5%):** the only group with real churn (76% return), but they spent only about $100 each in nine months. They get emails and one return offer, and more money only if a test shows it pays off.
+
+**Why the highest-return group doesn't get the most:** marketing pays off where it *changes* behavior, and Core Loyal households return regardless. **Success metric:** incremental sales per household versus the control, net of discount cost (plus retention for the Lapsing group). **Causal test:** randomly hold out about 10% of every segment with no campaign and compare the treated and control means with a two-sample test, as in an A/B test.
+
+## Segments
+
+Actions: Deal-Driven get targeted fresh/meat coupons, Core Loyal get loyalty rewards and personalized offers, Full-Price Convenience get grocery/produce cross-sell, and Lapsing get win-back emails plus one return offer.
+
+```{r}
+labels <- c(`1` = "Lapsing Light", `2` = "Core Loyal", `3` = "Deal-Driven", `4` = "Full-Price Convenience")
+profile |>
+  arrange(desc(share_of_sales)) |>
+  transmute(Segment = labels[as.character(cluster)], HH = households,
+            Returned = percent(retained, 0.1), `Last trip (days)` = round(recency),
+            Trips = trips, Spend = dollar(spend, 1), Depts = departments,
+            Discount = percent(discount_share, 1), `Private label` = percent(private_share, 1),
+            `Drug/GM` = percent(drug_gm_share, 1), `Sales share` = percent(share_of_sales, 1)) |>
+  tbl()
+```
+
+Medians for trips, spend, recency and departments; means for the shares. **Core Loyal** households shop 71 times across 14 departments. **Deal-Driven** and **Full-Price Convenience** look alike on value but are opposites on discounts (20% vs. 12%) and drug/GM share, which calls for different actions. **Lapsing** households last shopped 48 days before October and hold nearly all of the non-returners.
+
+![Households on PC1 and PC2, colored by k-means cluster.](figures/clusters_pca.png){width=62%}
+
+## How I got there
+
+**Features.** Recency, trips, total spend, average basket, distinct products, departments shopped, discount share, coupon rate, private-label share, and produce/meat/drug-GM spend shares. I rolled products up by **department** and **brand** (national vs. private). Manufacturer had thousands of levels and was too noisy. Skewed counts and dollars are log-transformed.
+
+**PCA.** The first four components explain `r percent(k[["pc_var"]], 1)` of the variance. PC1 (35%) is engagement/value: spend, products, departments and trips load together, against recency. PC2 (13%) contrasts discount- and meat-heavy shopping with full-price drug/GM shopping. PC3 is trip style (big fresh stock-ups vs. small private-label trips), and PC4 separates coupon users from store-brand savers.
+
+![Loadings of the first three components.](figures/pca_loadings.png){width=85%}
+
+**Choosing k.** The silhouette peaks at k = 2 but only splits active from lapsing. From 3 to 8 it is flat (about 0.2), and the elbow bends around 4 to 5. k = 4 is the smallest k that separates *how* people shop and not only *how much*. Ten reruns with different seeds gave identical clusters.
+
+![Elbow and silhouette for k = 2 to 8.](figures/choose_k.png){width=80%}
+
+**Logistic regression.** I trained on a 70/30 split stratified on return and evaluated on the 30%. Accuracy is misleading, because predicting "everyone returns" is already about 94% accurate, so I compare AUC.
+
+```{r}
+models |> transmute(Model = model, AIC = round(AIC, 1), `Test AUC` = round(test_AUC, 3),
+                    `Test accuracy` = percent(test_accuracy, 0.1)) |> tbl()
+```
+
+My first model had **severe multicollinearity**: on the log scale total spend ≈ trips + average basket, and the VIFs were 75 to 270. Dropping spend brought every VIF under 5 at no cost in AUC. **Adding the clusters did not help** (AIC rose, AUC fell slightly), because they were built from the same behavior. **PCA scores alone did worse** (0.89), since PCA is not chosen to predict return. Recency is the dominant predictor, and more trips lower the risk. Demographics exist only for 801 households, 99.8% of whom returned, so they could not be tested as predictors.
+
+## Limitations
+
+- With ~94% retention, "returned at least once" is a weak outcome. Predicting Q4 *spend* would be more useful.
+- Demographics cover only the most engaged households.
+- The clusters are slices of a continuum (silhouette ≈ 0.2), not sharply separated types.
+- The allocation depends on judgment about how responsive each segment is. The A/B holdout is how to check and revise it.
+- One year of data, so holiday seasonality is mixed into the holdout.
+
+Code, the full HTML report and data steps: [github.com/babaJaan01/project-3](https://github.com/babaJaan01/project-3).
