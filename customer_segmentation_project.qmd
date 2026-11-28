@@ -1,0 +1,484 @@
+---
+title: "Customer Segmentation, Retention and a $1 Million Marketing Plan"
+subtitle: "dunnhumby Complete Journey, MATH 167R Project 3"
+author: "Shayaan Tanveer"
+date: last-modified
+format:
+  html:
+    toc: true
+    code-fold: false
+    embed-resources: true
+    theme: cosmo
+    css: docs-style.css
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+```{r setup}
+library(tidyverse)
+library(tidymodels)
+library(factoextra)
+library(cluster)
+library(car)
+set.seed(167)
+dir.create("results", showWarnings = FALSE)
+dir.create("figures", showWarnings = FALSE)
+save_fig <- function(p, name, w = 7, h = 4.5) {
+  ggsave(file.path("figures", paste0(name, ".png")), p, width = w, height = h, dpi = 150)
+  p
+}
+```
+
+## 1. Business question
+
+> The company wants to identify customers who are valuable, customers who have growth potential, and customers for whom expensive marketing is unlikely to be worthwhile. The analysis will be used to prioritize a fixed $1,000,000 marketing budget.
+
+| Element | My definition |
+|---|---|
+| Unit of analysis | One household |
+| Observation (feature) period | Jan 1 – Sep 30, 2017 |
+| Holdout period | Oct 1 – Dec 31, 2017 |
+| Outcome | `retained = 1` if the household made at least one purchase in the holdout period |
+
+## 2. Data
+
+I use the **full** transaction file (`get_transactions()`, about 1.47 million rows), not `transactions_sample`. The sample has only about 75,000 rows spread over all 2,469 households, so most households would look like they "did not return" just because their few sampled rows happened to fall early in the year. `R/import.R` downloads the full file once and saves it to `data/`.
+
+```{r load}
+transactions <- readRDS("data/transactions.rds")
+products <- readRDS("data/products.rds")
+demographics <- readRDS("data/demographics.rds")
+
+cutoff <- as.POSIXct("2017-10-01", tz = "America/New_York")
+feature_tx <- transactions |>
+  filter(transaction_timestamp < cutoff) |>
+  left_join(products, by = "product_id")
+holdout_ids <- transactions |>
+  filter(transaction_timestamp >= cutoff) |>
+  distinct(household_id)
+
+tibble(
+  period = c("Feature (Jan–Sep)", "Holdout (Oct–Dec)"),
+  transactions = c(nrow(feature_tx), nrow(transactions) - nrow(feature_tx)),
+  households = c(n_distinct(feature_tx$household_id), nrow(holdout_ids))
+) |> knitr::kable(format.args = list(big.mark = ","))
+```
+
+### Rolling products up
+
+There are 92,331 products, far too many to use directly. I roll them up two ways:
+
+- **Department** (GROCERY, DRUG GM, PRODUCE, MEAT, ...): used to count how many departments a household shops and to compute spend shares for the three biggest fresh/non-food departments.
+- **Brand** (National vs. Private label): the private-label share is a price-sensitivity signal.
+
+I did not use `manufacturer_id`: there are thousands of manufacturers and most households buy from hundreds of them, so it adds noise rather than a readable signal.
+
+```{r departments}
+feature_tx |>
+  count(department, wt = sales_value, name = "sales") |>
+  mutate(share = sales / sum(sales)) |>
+  slice_max(sales, n = 8) |>
+  mutate(sales = dollar(sales), share = percent(share, 0.1)) |>
+  knitr::kable()
+```
+
+### Customer-level features
+
+```{r features}
+customers <- feature_tx |>
+  group_by(household_id) |>
+  summarise(
+    recency = as.numeric(difftime(cutoff, max(transaction_timestamp), units = "days")),
+    frequency = n_distinct(basket_id),
+    monetary = sum(sales_value),
+    product_diversity = n_distinct(product_id),
+    category_count = n_distinct(department),
+    discount_share = sum(retail_disc + coupon_disc) /
+      sum(sales_value + retail_disc + coupon_disc),
+    coupon_rate = mean(coupon_disc > 0),
+    private_share = sum(sales_value[brand == "Private"], na.rm = TRUE) / sum(sales_value),
+    produce_share = sum(sales_value[department == "PRODUCE"], na.rm = TRUE) / sum(sales_value),
+    meat_share = sum(sales_value[department %in% c("MEAT", "MEAT-PCKGD")], na.rm = TRUE) /
+      sum(sales_value),
+    drug_gm_share = sum(sales_value[department == "DRUG GM"], na.rm = TRUE) / sum(sales_value),
+    .groups = "drop"
+  ) |>
+  mutate(
+    avg_basket = monetary / frequency,
+    retained = as.integer(household_id %in% holdout_ids$household_id)
+  ) |>
+  left_join(demographics, by = "household_id")
+
+nrow(customers)
+mean(customers$retained)
+```
+
+| Feature | Meaning | Why it may matter |
+|---|---|---|
+| `recency` | Days from last purchase to Oct 1 | Recent shoppers are more engaged |
+| `frequency` | Number of baskets (trips) | Repeat behavior signals loyalty |
+| `monetary` | Total spend, Jan–Sep | Historical value |
+| `avg_basket` | Spend per trip | Big stock-up trips vs. small top-ups |
+| `product_diversity` | Distinct products bought | Breadth of engagement |
+| `category_count` | Distinct departments bought | Whether we are their main store |
+| `discount_share` | Share of list price taken as discounts | Promotion sensitivity |
+| `coupon_rate` | Share of items bought with a coupon | Responds to targeted offers |
+| `private_share` | Share of spend on private label | Price sensitivity |
+| `produce_share`, `meat_share`, `drug_gm_share` | Department spend shares | What they come to the store for |
+
+**Retention is very high: `r percent(mean(customers$retained), 0.1)` of households came back in Q4.** This shapes the rest of the project. Predicting "will they return at all" is easy for most households, so the real marketing question is less about who returns and more about **how much** each group is worth and how much room it has to grow. Only `r sum(!is.na(customers$income))` of the `r nrow(customers)` households have demographics, so I keep demographics out of the clustering and use them only for profiling and a subset regression.
+
+## 3. PCA: summarizing customer behavior
+
+Spend, trips and product counts are very right-skewed (a few households spend more than $15,000), so I log-transform them before scaling. Otherwise PCA would mainly describe the handful of extreme households.
+
+```{r pca}
+behavior_vars <- c("recency", "frequency", "monetary", "avg_basket", "product_diversity",
+                   "category_count", "discount_share", "coupon_rate", "private_share",
+                   "produce_share", "meat_share", "drug_gm_share")
+
+behavior <- customers |>
+  select(all_of(behavior_vars)) |>
+  mutate(across(c(recency, frequency, monetary, avg_basket, product_diversity, coupon_rate),
+                log1p))
+
+pca <- prcomp(behavior, scale. = TRUE)
+variance <- tibble(
+  PC = paste0("PC", seq_along(pca$sdev)),
+  variance = pca$sdev^2 / sum(pca$sdev^2),
+  cumulative = cumsum(variance)
+)
+write_csv(variance, "results/pca_variance.csv")
+variance |> mutate(across(-PC, \(x) percent(x, 0.1))) |> head(6) |> knitr::kable()
+```
+
+```{r scree}
+save_fig(fviz_eig(pca, addlabels = TRUE, barfill = "#ea580c", barcolor = "#ea580c") +
+           labs(title = "Variance explained by each principal component"), "pca_scree")
+```
+
+```{r loadings}
+loadings <- as_tibble(pca$rotation[, 1:4], rownames = "variable")
+write_csv(loadings, "results/pca_loadings.csv")
+loadings |> mutate(across(where(is.numeric), \(x) round(x, 2))) |> knitr::kable()
+```
+
+```{r loading-plot}
+p <- loadings |>
+  pivot_longer(-variable, names_to = "PC", values_to = "loading") |>
+  filter(PC %in% c("PC1", "PC2", "PC3")) |>
+  ggplot(aes(loading, fct_reorder(variable, loading), fill = loading > 0)) +
+  geom_col(show.legend = FALSE) +
+  facet_wrap(~PC) +
+  scale_fill_manual(values = c("#9ca3af", "#ea580c")) +
+  labs(x = "Loading", y = NULL, title = "What the first three components measure")
+save_fig(p, "pca_loadings", w = 9, h = 4.5)
+```
+
+The first four components explain about **70%** of the variance. I read them like this:
+
+| Component | Variance | Biggest loadings | My interpretation |
+|---|---:|---|---|
+| **PC1** | 35% | spend, products, departments, trips (−); recency (+) | **Engagement / value.** A very negative score means a big, frequent, recent shopper who buys across the store. A positive score means a lapsing, light shopper. |
+| **PC2** | 13% | discount share and meat share (−); drug/GM share (+) | **Deal-driven grocery vs. full-price general merchandise.** Negative means a household that buys meat and groceries on promotion. Positive means one that comes for drugstore/GM items at regular price. |
+| **PC3** | 11% | avg basket and produce share (−); private label, trips (+) | **Trip style.** Big fresh-food stock-up trips vs. frequent, small, private-label trips. |
+| **PC4** | 10% | coupon rate (−); private label (+) | **Coupon users vs. store-brand savers**: two different ways to save money. |
+
+PCA does not say which customers are "good". PC1 is a value axis only because spend and recency happen to move together. The sign is arbitrary, so a low PC1 score is the high-value end.
+
+## 4. K-means: discovering groups
+
+I cluster on the first four principal component scores. They hold most of the variance and remove the redundancy between spend, trips and product counts (which are almost the same thing).
+
+```{r choose-k}
+n_pcs <- 4
+scores <- as_tibble(pca$x[, 1:n_pcs])
+
+k_check <- map_dfr(2:8, \(k) {
+  km <- kmeans(scores, centers = k, nstart = 25, iter.max = 50)
+  tibble(k = k,
+         within_ss = km$tot.withinss,
+         silhouette = mean(silhouette(km$cluster, dist(scores))[, 3]))
+})
+write_csv(k_check, "results/k_check.csv")
+
+p <- k_check |>
+  pivot_longer(-k) |>
+  ggplot(aes(k, value)) +
+  geom_line(color = "#ea580c") + geom_point(color = "#ea580c") +
+  facet_wrap(~name, scales = "free_y",
+             labeller = as_labeller(c(silhouette = "Average silhouette (higher is better)",
+                                      within_ss = "Total within-cluster SS (elbow)"))) +
+  labs(x = "Number of clusters k", y = NULL)
+save_fig(p, "choose_k", w = 8, h = 3.5)
+```
+
+The silhouette is highest at k = 2 (0.33), but two clusters just split "active" from "lapsing", which we already know from recency. Beyond k = 2, the silhouette is flat at about 0.19 to 0.22 and the elbow bends gently around 4 to 5. I chose **k = 4**: it is the smallest k that separates *how* active customers shop (deal-driven vs. full-price) and not only *how much*. Four groups is also a number a marketing team can run different campaigns for. The low silhouette tells me these are not sharply separated natural groups. They are useful slices of a continuum, which is normal for customer data.
+
+With `nstart = 25`, ten reruns with different seeds gave the same assignment (the agreement printed below the next chunk is 1, meaning 100%), so the clusters are stable.
+
+```{r kmeans}
+k <- 4
+set.seed(167)
+km <- kmeans(scores, centers = k, nstart = 25, iter.max = 50)
+customers$cluster <- factor(km$cluster)
+
+# stability: rerun with different seeds and compare assignments
+stability <- map_dbl(1:10, \(s) {
+  set.seed(s)
+  alt <- kmeans(scores, centers = k, nstart = 25, iter.max = 50)$cluster
+  # best agreement after matching labels
+  tab <- table(km$cluster, alt)
+  sum(apply(tab, 1, max)) / length(alt)
+})
+mean(stability)
+```
+
+```{r cluster-plot}
+p <- fviz_cluster(km, data = scores, geom = "point", ellipse.type = "norm",
+                  pointsize = 0.8, ggtheme = theme_minimal()) +
+  labs(title = "Households on the first two principal components, colored by cluster")
+save_fig(p, "clusters_pca")
+```
+
+### Cluster profiles on the original variables
+
+```{r profiles}
+profile <- customers |>
+  group_by(cluster) |>
+  summarise(
+    households = n(),
+    retained = mean(retained),
+    recency = median(recency),
+    trips = median(frequency),
+    spend = median(monetary),
+    total_spend = sum(monetary),
+    avg_basket = median(avg_basket),
+    products = median(product_diversity),
+    departments = median(category_count),
+    discount_share = mean(discount_share),
+    coupon_rate = mean(coupon_rate),
+    private_share = mean(private_share),
+    produce_share = mean(produce_share),
+    drug_gm_share = mean(drug_gm_share)
+  ) |>
+  mutate(share_of_sales = total_spend / sum(total_spend))
+write_csv(profile, "results/cluster_profile.csv")
+
+profile |>
+  mutate(across(c(retained, discount_share, coupon_rate, private_share, produce_share,
+                  drug_gm_share, share_of_sales), \(x) percent(x, 0.1)),
+         across(c(spend, total_spend, avg_basket), \(x) dollar(x, 1)),
+         recency = round(recency, 1)) |>
+  knitr::kable()
+```
+
+```{r demo-profile}
+customers |>
+  filter(!is.na(income)) |>
+  group_by(cluster) |>
+  summarise(with_demographics = n(),
+            median_income = levels(income)[median(as.integer(income))],
+            median_age = levels(age)[median(as.integer(age))],
+            kids = mean(kids_count != "0")) |>
+  mutate(kids = percent(kids, 1)) |>
+  knitr::kable()
+```
+
+## 5. From clusters to segments
+
+| Cluster | Label | Evidence (from the profile tables) | Marketing action |
+|---|---|---|---|
+| 2 | **Core Loyal Households** | 892 households (36%) generate **74% of sales**. Median 71 trips and $2,386 spent in 9 months, 465 distinct products, 14 departments, last trip 2 days before Oct 1, 99.6% returned. Higher median income ($50–74K). | Protect: loyalty rewards, personalized offers on what they already buy, early access. Avoid blanket discounts they don't need. |
+| 3 | **Deal-Driven Shoppers** | 610 households. They take the **most discounts (20% of list price)** and the most private label (31%), with mid-level spend ($564) and 22 trips. 95% returned. | Grow: targeted promotions and coupons on fresh/meat categories to raise trips and basket size. They respond to deals, so deals can move them. |
+| 4 | **Full-Price Convenience Shoppers** | 563 households. **Fewest discounts (12%)**, least private label, and the **highest drug/GM share (19%)**, with similar spend ($673) and trips to cluster 3. 97% returned. | Cross-sell: they use the store for pharmacy/GM, so offers that pull them into grocery and produce. No need for deep discounts. |
+| 1 | **Lapsing Light Shoppers** | 381 households. A median of only 6 trips and $93 in 9 months, 5 departments, and their **last trip was 48 days before Oct 1**. Only **76% returned**, which is where nearly all non-returners are. 1% of sales. None of them have demographics. | Win back cheaply: email/app reminders and one strong "come back" offer. Measure before spending more. |
+
+The labels come from the profile, not from the cluster number. I call cluster 2 "Core Loyal" because it has *both* the highest return rate *and* most of the revenue, not because of retention alone. Clusters 3 and 4 look almost the same on value and return. They differ only in **how** they shop, and that difference changes what marketing action makes sense, which is why I kept them apart.
+
+```{r segments}
+segment_labels <- c(`1` = "Lapsing Light Shoppers", `2` = "Core Loyal Households",
+                    `3` = "Deal-Driven Shoppers", `4` = "Full-Price Convenience Shoppers")
+# labels were written from the profile above; fail loudly if the clusters ever change
+stopifnot(table(customers$cluster)[["2"]] == 892, table(customers$cluster)[["1"]] == 381)
+customers <- customers |> mutate(segment = segment_labels[as.character(cluster)])
+```
+
+## 6. Logistic regression: who returns in Q4?
+
+I split households 70/30, stratified on `retained` because only about 6% did not return. The model is fit on the training households and judged on the test households it never saw. Because the outcome is so imbalanced, accuracy is misleading (predicting "everyone returns" is already about 94% accurate), so I focus on **AUC**: how well the model ranks returners above non-returners.
+
+```{r split}
+model_data <- customers |>
+  mutate(retained = factor(retained, levels = c(1, 0)),  # yardstick treats first level as the event
+         across(c(recency, frequency, monetary, avg_basket, product_diversity, coupon_rate),
+                log1p, .names = "log_{.col}")) |>
+  bind_cols(as_tibble(pca$x[, 1:n_pcs]))
+
+set.seed(167)
+split <- initial_split(model_data, prop = 0.7, strata = retained)
+train <- training(split)
+test <- testing(split)
+```
+
+```{r models}
+# first attempt includes total spend; see the VIF section for why I drop it
+f_full <- retained ~ log_recency + log_frequency + log_monetary + log_avg_basket +
+  category_count + discount_share + private_share
+f_base <- update(f_full, . ~ . - log_monetary)
+f_cluster <- update(f_base, . ~ . + cluster)
+f_pca <- retained ~ PC1 + PC2 + PC3 + PC4
+
+# glm models P(level 2); level 2 is "0", so flip to get P(return)
+fit_glm <- function(f) glm(f, data = train, family = binomial)
+p_return <- function(fit, newdata) 1 - predict(fit, newdata, type = "response")
+
+models <- list(`All behavior incl. spend` = f_full,
+               `Behavior features` = f_base,
+               `Behavior + cluster` = f_cluster,
+               `PCA scores only` = f_pca) |>
+  map(fit_glm)
+
+evaluate <- function(fit, name) {
+  pred <- test |> mutate(.pred_1 = p_return(fit, test),
+                         .pred_class = factor(if_else(.pred_1 >= 0.5, 1, 0), levels = c(1, 0)))
+  tibble(model = name,
+         AIC = AIC(fit),
+         test_AUC = roc_auc(pred, retained, .pred_1)$.estimate,
+         test_accuracy = accuracy(pred, retained, .pred_class)$.estimate)
+}
+model_compare <- imap_dfr(models, evaluate)
+write_csv(model_compare, "results/model_compare.csv")
+model_compare |> mutate(across(where(is.numeric), \(x) round(x, 3))) |> knitr::kable()
+```
+
+The coefficients below are for the odds of **not** returning (R's `glm` models the second factor level, which is `0`). A positive coefficient means more risk of leaving.
+
+```{r coefs}
+summary(models$`Behavior features`)
+```
+
+```{r roc}
+test_pred <- test |> mutate(.pred_1 = p_return(models$`Behavior features`, test))
+p <- roc_curve(test_pred, retained, .pred_1) |>
+  ggplot(aes(1 - specificity, sensitivity)) +
+  geom_path(color = "#ea580c", linewidth = 1) +
+  geom_abline(linetype = "dashed", color = "grey60") +
+  coord_equal() +
+  labs(title = "ROC curve on the 30% test households",
+       subtitle = sprintf("AUC = %.3f", roc_auc(test_pred, retained, .pred_1)$.estimate))
+save_fig(p, "roc", w = 5, h = 5)
+```
+
+### Confusion matrix at a useful threshold
+
+A 0.5 cutoff flags almost nobody as a non-returner. For marketing, the useful question is "who is at risk?", so I also flag the 10% of test households with the lowest predicted return probability.
+
+```{r confusion}
+cut10 <- quantile(test_pred$.pred_1, 0.10)
+test_pred |>
+  mutate(.pred_class = factor(if_else(.pred_1 > cut10, 1, 0), levels = c(1, 0))) |>
+  conf_mat(retained, .pred_class)
+```
+
+### Multicollinearity
+
+```{r vif}
+vif_full <- vif(models$`All behavior incl. spend`)
+vif_final <- vif(models$`Behavior + cluster`)[, 1]
+vif_tbl <- tibble(term = names(vif_full), `VIF with spend` = vif_full) |>
+  left_join(tibble(term = names(vif_final), `VIF final + cluster` = vif_final), by = "term") |>
+  mutate(across(where(is.numeric), \(x) round(x, 2)))
+write_csv(vif_tbl, "results/vif.csv")
+knitr::kable(vif_tbl)
+```
+
+**Yes, there was serious multicollinearity in my first model.** Total spend is just trips × average basket, so on the log scale `log_monetary` ≈ `log_frequency` + `log_avg_basket`. Their VIFs were about 75 to 270, and none of the three was individually significant even though spend clearly matters. Dropping `log_monetary` brings every VIF under 5, the AUC barely moves, and `log_frequency` becomes significant. The generalized VIF for `cluster` (GVIF^(1/(2·Df)) ≈ 1.3) is low, but **adding the cluster does not improve the model**: AIC goes up and test AUC goes slightly down. The clusters were built from the same behavior the model already uses, so they add no new information. **Using only the PCA scores is a bit worse** (AUC ≈ 0.89). PCA chose its axes to capture overall variation, not to predict returning, and it mixes the strongest predictor (recency) into PC1 together with spend.
+
+The final model is the **behavior-features** model. Its test AUC is about 0.91. Recency is by far the strongest signal: each extra unit of log-days since the last trip sharply raises the odds of not coming back. More trips lower the risk. The remaining variables are not significant once recency and frequency are in the model.
+
+### Demographics
+
+```{r demo-coverage}
+customers |>
+  group_by(`Has demographics` = !is.na(income)) |>
+  summarise(Households = n(), `Returned in Q4` = percent(mean(retained), 0.1)) |>
+  knitr::kable()
+```
+
+I tried adding income and household size, but that model cannot really be tested. The 801 households with demographics are almost all active shoppers: 99.8% of them returned, and only one of them who didn't return landed in the test set. The fit did not converge and the test AUC was meaningless. Demographics in this data come from the loyal shoppers who filled in a survey, so they help *describe* the core segment but cannot *predict* leaving.
+
+## 7. The $1,000,000 allocation
+
+```{r score-all}
+# predicted return for every household from the behavior model (fit on training data only)
+customers$p_return <- p_return(models$`Behavior features`, model_data)
+```
+
+```{r budget}
+allocation <- tribble(
+  ~segment,                          ~amount, ~action,
+  "Deal-Driven Shoppers",            350000,  "Targeted fresh/meat promotions and coupons",
+  "Core Loyal Households",           325000,  "Loyalty rewards and personalized offers",
+  "Full-Price Convenience Shoppers", 250000,  "Cross-sell grocery/produce to pharmacy/GM shoppers",
+  "Lapsing Light Shoppers",           75000,  "Low-cost win-back emails + one return offer"
+)
+
+budget <- customers |>
+  group_by(segment) |>
+  summarise(customers = n(),
+            predicted_return = mean(p_return),
+            actual_return = mean(retained),
+            q1_q3_spend_per_hh = mean(monetary),
+            segment_sales = sum(monetary)) |>
+  left_join(allocation, by = "segment") |>
+  mutate(percent = amount / sum(amount),
+         per_household = amount / customers) |>
+  arrange(desc(amount))
+stopifnot(sum(budget$amount) == 1e6)
+write_csv(budget, "results/budget.csv")
+
+budget |>
+  transmute(Segment = segment, Customers = customers,
+            `Predicted return` = percent(predicted_return, 0.1),
+            `Avg Jan–Sep spend` = dollar(q1_q3_spend_per_hh, 1),
+            `Marketing action` = action,
+            Allocation = dollar(amount),
+            `% of budget` = percent(percent, 1),
+            `Per household` = dollar(per_household, 1)) |>
+  knitr::kable()
+```
+
+**1. Why each segment got its amount.**
+- **Deal-Driven Shoppers ($350K, the most):** they already return (96%) but spend only about a quarter of what Core Loyal households spend, and they have shown they react to discounts. They have the most room to grow *and* the clearest lever, so the money is most likely to change behavior here.
+- **Core Loyal Households ($325K):** they bring in 74% of sales, so losing even a few is expensive. But they would return anyway (99%), so this money is for protection and modest growth through rewards, not deep discounts. That is why they get less per household (about $364) than the growth segments.
+- **Full-Price Convenience Shoppers ($250K):** similar value to Deal-Driven, but they don't respond to discounts, so the plan is cheaper cross-sell messaging to move them from pharmacy/GM into grocery.
+- **Lapsing Light Shoppers ($75K):** the only group with real churn risk (76% return), but they spent only about $100 each in nine months. Spending $500+ per household on them would cost more than they are likely to bring back. They get low-cost reminders plus one offer, and more money only if a test shows it works.
+
+**2. Why the split isn't equal.** $250K each would spend about $656 per lapsing household (more than six times what they spent) and only $280 per core household. The segments differ hugely in value and in how they respond, so an equal split ignores the evidence.
+
+**3. Why the highest-return group did not get the most.** Core Loyal has the highest predicted return, but that is exactly why marketing changes the least there: they come back anyway. The money should go where it *changes* behavior (Deal-Driven), not where the predicted probability is highest.
+
+**4. Actions:** see the table and segment section.
+
+**5. Success metric.** Incremental Q4/Q1 sales per household in each segment versus a holdout control, net of the discount cost. Retention rate is a secondary metric for the Lapsing group only, since everyone else already returns at about 96–99%.
+
+**6. Testing whether the spending caused the change.** Run it as an A/B test inside every segment: randomly hold out about 10% of households who get no campaign, then compare their spend and return rate to the treated households. Random assignment makes the groups comparable, so the difference in means (with a two-sample test and a confidence interval) estimates the causal effect of the marketing, as in the A/B testing lesson. Segments that show no lift get less money in the next round.
+
+```{r key-numbers}
+tibble(
+  name = c("households", "retention", "k", "pc_var", "auc", "stability"),
+  value = c(nrow(customers), mean(customers$retained), k,
+            variance$cumulative[n_pcs], model_compare$test_AUC[model_compare$model == "Behavior features"], mean(stability))
+) |> write_csv("results/key_numbers.csv")
+```
+
+## Limitations
+
+- **Retention is ~94%**, so "returned at least once" is a weak outcome. Most of the real variation is in how much people spend, and a future version should predict Q4 spend.
+- The Complete Journey households are a loyalty-card panel, and demographics exist only for the 801 most engaged households, so they cannot be used to predict leaving.
+- Clusters are slices of a continuum (silhouette ≈ 0.2), not sharply separated natural types.
+- Budget amounts rest on judgment about how responsive each segment is. The A/B holdout in step 6 is how to check and correct that.
+- The data cover one year, so seasonality (holiday shopping in Q4) is mixed into the holdout.
