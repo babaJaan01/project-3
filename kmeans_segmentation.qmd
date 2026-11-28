@@ -1,0 +1,546 @@
+---
+title: "K-Means Clustering and Business Segmentation"
+subtitle: "Discovering groups, interpreting profiles, and taking action"
+author: "Math 167R"
+format:
+  html:
+    toc: true
+    code-fold: true
+    number-sections: false
+execute:
+  warning: false
+  message: false
+---
+
+```{r}
+# Install these packages once if needed:
+# install.packages(c("tidyverse", "modeldata"))
+library(tidyverse)
+library(modeldata)
+set.seed(167)
+```
+
+# Lesson overview
+ 
+Organizations often want to understand whether their employees, customers, or products fall into meaningful groups. Sometimes those groups are defined in advance by business rules. Other times, the groups are not known and must be discovered from the data.
+
+This lesson focuses on the relationship between **clustering** and **segmentation**:
+
+- **Clustering** is a mathematical process that groups observations according to similarity.
+- **Segmentation** is the broader business process of defining meaningful groups and deciding what to do with them.
+
+We will use k-means clustering to discover employee groups, describe those groups using their average characteristics, give them meaningful names, and evaluate whether they are useful for business decisions.
+
+> K-means discovers groups. Segmentation turns those groups into useful categories and actions.
+
+# Learning objectives
+
+By the end of the lesson, students should be able to:
+
+- Explain the difference between clustering and segmentation.
+- Use `kmeans()` to create segments.
+- Interpret cluster centers and give clusters meaningful names.
+- Explain why the number of clusters, `k`, must be chosen by the analyst.
+- Combine data-driven clusters with business rules and subject-matter knowledge.
+- Evaluate whether discovered segments are stable, interpretable, and actionable.
+
+# 1. The business problem
+
+Imagine that a company wants to understand its employees and improve retention. It has information about age, income, job satisfaction, tenure, previous employers, overtime, job role, and whether the employee eventually left the company.
+
+The company may ask:
+
+> Are there naturally occurring types of employees in the organization?
+
+This is a clustering question. We may not know the groups in advance, and we do not want to force every employee into categories invented before examining the data.
+
+After discovering groups, the company may ask:
+
+> What do these groups represent, and what should we do differently for each group?
+
+This is a segmentation question. It requires interpretation, business knowledge, and an action plan—not just a mathematical algorithm.
+
+# 2. The dataset: employee attrition
+
+We will use `attrition` from the `modeldata` package. This dataset contains 1,470 employee records and demographic, job, compensation, and satisfaction variables. The outcome `Attrition` records whether the employee left the organization.
+
+We will not use `Attrition` to create the clusters. We will examine it afterward as an external outcome to see whether the discovered groups differ in turnover.
+
+This is a teaching dataset, not a complete human-resources decision system. In practice, employment-related analyses require careful attention to fairness, privacy, measurement quality, and the consequences of model-based categories.
+
+```{r}
+data("attrition", package = "modeldata")
+glimpse(attrition)
+```
+
+```{r}
+table(attrition$Attrition)
+prop.table(table(attrition$Attrition))
+```
+
+## Important variables
+
+| Variable | Meaning |
+|---|---|
+| `Age` | Employee age |
+| `MonthlyIncome` | Monthly income |
+| `DistanceFromHome` | Distance from home to work |
+| `JobSatisfaction` | Job satisfaction rating |
+| `YearsAtCompany` | Years employed by the company |
+| `NumCompaniesWorked` | Number of previous companies |
+| `OverTime` | Whether the employee works overtime |
+| `JobRole` | Employee's job role |
+| `Attrition` | Whether the employee left |
+
+# 3. Preparing variables for k-means
+
+K-means is based on distance. If we use monthly income and years at the company, the distance between two employees can be written as:
+
+$$
+d = \sqrt{(income_1-income_2)^2 + (years_1-years_2)^2}.
+$$
+
+Categorical variables such as `JobRole` or `OverTime` do not naturally fit ordinary Euclidean distance. For this introductory lesson, we will use selected numeric variables.
+
+```{r}
+cluster_variables <- attrition %>%
+  # JobSatisfaction and JobInvolvement are ordered factors (levels 1-4),
+  # so convert them to numeric codes before computing distances
+  mutate(
+    JobSatisfaction = as.numeric(JobSatisfaction),
+    JobInvolvement = as.numeric(JobInvolvement)
+  ) %>%
+  select(
+    Age, MonthlyIncome, DistanceFromHome, JobSatisfaction,
+    JobInvolvement, YearsAtCompany, YearsInCurrentRole,
+    NumCompaniesWorked, PercentSalaryHike, TotalWorkingYears
+  )
+
+summary(cluster_variables)
+```
+
+## Why standardize?
+
+Monthly income may be measured in thousands, while job satisfaction ranges from 1 to 4. Without standardization, income would dominate the distance calculation simply because it uses larger numbers.
+
+Standardization converts each variable to approximately:
+
+$$z_i = \frac{x_i - \bar{x}}{s_x}.$$
+
+After standardization, a difference of one standard deviation in income has roughly the same influence as a difference of one standard deviation in job satisfaction.
+
+```{r}
+cluster_scaled <- scale(cluster_variables)
+head(cluster_scaled)
+```
+
+# 4. K-means clustering
+
+Imagine that every employee is a point. Employees close together have similar overall profiles, while employees far apart have different profiles.
+
+The word **means** is important. Once employees are temporarily assigned to a group, k-means calculates the average value of every variable within that group. Those averages form the group's **centroid**.
+
+K-means repeatedly:
+
+1. Guesses where the group centers are.
+2. Assigns each observation to its closest center.
+3. Moves each center to the average of its assigned observations.
+4. Repeats until the assignments stabilize.
+
+K-means does not know what a group means. It only knows about distances. We must inspect the final groups and give them meaningful descriptions.
+
+## Fit a three-cluster model
+
+```{r}
+employee_kmeans <- kmeans(
+  cluster_scaled,
+  centers = 3,
+  nstart = 25
+)
+
+employee_kmeans$size
+employee_kmeans$tot.withinss
+```
+
+`nstart = 25` fits the model from 25 starting points, reducing the chance that an unlucky starting position produces a poor solution.
+
+```{r}
+attrition_clustered <- attrition %>%
+  mutate(cluster = factor(employee_kmeans$cluster))
+
+table(attrition_clustered$cluster)
+```
+
+Cluster numbers are arbitrary. Cluster 1 is not inherently better than Cluster 2.
+
+## Interpret cluster profiles
+
+```{r}
+cluster_profiles <- attrition_clustered %>%
+  group_by(cluster) %>%
+  summarise(
+    employees = n(),
+    average_age = mean(Age),
+    average_income = mean(MonthlyIncome),
+    average_distance = mean(DistanceFromHome),
+    average_satisfaction = mean(JobSatisfaction),
+    average_years_company = mean(YearsAtCompany),
+    average_previous_companies = mean(NumCompaniesWorked),
+    attrition_rate = mean(Attrition == "Yes")
+  )
+
+cluster_profiles
+```
+
+`attrition_rate` is not used to create the clusters. It is examined afterward to help us understand whether the groups differ in turnover.
+
+Possible descriptive names might include:
+
+- More experienced, higher-income employees
+- Earlier-career employees with shorter tenure
+- Employees with longer commutes or more job changes
+
+The exact names depend on the variables and the resulting profiles.
+
+## How do we know if the clusters are any good?
+
+K-means always returns `k` clusters, even when the data contain no natural groups. Before interpreting or naming clusters, we should check whether the clustering is meaningful. Two common diagnostics are the total within-cluster sum of squares (the elbow plot) and the average silhouette width. They measure different things.
+
+### Total within-cluster sum of squares (elbow plot)
+
+This measures **compactness**: how tightly the points sit around their own cluster's center $\mu_j$. In R it is `tot.withinss`, and we call it `total_withinss` in the tables below.
+
+$$
+\text{tot.withinss}=\sum_{j=1}^{k}\sum_{i\in C_j}\lVert x_i-\mu_j\rVert^2.
+$$
+
+For each point, take the squared distance to its cluster center, then add these up over all points and clusters. K-means is trying to minimize exactly this quantity, so lower means tighter clusters.
+
+- **It always decreases as `k` increases.** If every point were its own cluster, it would be 0. We therefore cannot choose the `k` that minimizes it. Instead we look for an "elbow": a value of `k` after which adding clusters gives only small improvements.
+- **Its size depends on the data.** Only compare values across different `k` within the same dataset, not across datasets.
+- **A scale-free version is the share of variation explained**, `betweenss / totss`, which equals $1-\text{tot.withinss}/\text{totss}$. It ranges from 0 to 1, and higher means the clusters account for more of the total spread. It is shown as `variation_explained` in the tables below. Like the within-cluster sum of squares, it improves as `k` grows, so we still look for diminishing returns instead of a target value.
+
+### Silhouette width
+
+This measures **separation**: how clearly each point belongs to its own cluster instead of a neighboring one. For each observation, the silhouette compares two distances:
+
+- $a_i$: the average distance to other points in its own cluster;
+- $b_i$: the average distance to points in the nearest other cluster.
+
+$$
+s_i=\frac{b_i-a_i}{\max(a_i,b_i)}.
+$$
+
+A value near 1 means the point is much closer to its own cluster than to any other. A value near 0 means it sits on the boundary between clusters, and a negative value suggests it may be in the wrong cluster. The **average silhouette width** (`avg_silhouette` below) summarizes the whole clustering. Higher is better, and unlike the within-cluster sum of squares it can go up or down as `k` changes.
+
+As a rough guide, an average silhouette above about 0.5 suggests reasonable structure, 0.25 to 0.5 suggests weak structure, and below 0.25 suggests little or no real structure. These cutoffs are guidelines, not rules.
+
+### Comparing the two diagnostics
+
+| | `total_withinss` | `avg_silhouette` |
+|---|---|---|
+| Measures | compactness | compactness and separation |
+| Better when | lower | higher |
+| Changes with `k` | always decreases | can increase or decrease |
+| Scale | depends on the data | fixed, from -1 to 1 |
+| How we use it | look for an elbow | look for the maximum |
+
+Because the silhouette has a fixed scale, it is the easier of the two to use as a check on whether clusters are real.
+
+### Diagnostics for the employee data
+
+```{r}
+library(cluster)
+
+employee_dist <- dist(cluster_scaled)
+
+employee_diagnostics <- map_dfr(2:8, function(k) {
+  model <- kmeans(cluster_scaled, centers = k, nstart = 25)
+  tibble(
+    k = k,
+    total_withinss = model$tot.withinss,
+    variation_explained = model$betweenss / model$totss,
+    avg_silhouette = mean(silhouette(model$cluster, employee_dist)[, "sil_width"])
+  )
+})
+
+employee_diagnostics
+```
+
+```{r}
+employee_diagnostics %>%
+  pivot_longer(
+    c(total_withinss, variation_explained, avg_silhouette),
+    names_to = "diagnostic",
+    values_to = "value"
+  ) %>%
+  ggplot(aes(x = k, y = value)) +
+  geom_line() +
+  geom_point(size = 2) +
+  scale_x_continuous(breaks = 2:8) +
+  facet_wrap(~ diagnostic, ncol = 1, scales = "free_y") +
+  labs(x = "Number of clusters, k", y = NULL) +
+  theme_minimal()
+```
+
+For these employee variables, the average silhouette is low for every `k` (about 0.14 for most values, and about 0.26 at `k = 2`), and the elbow curve declines smoothly without a clear bend. This suggests the employees form a fairly continuous cloud instead of distinct groups. The clusters can still be useful as a way to *summarize* employees, but we should not claim they are naturally separate groups.
+
+To see this directly, we plot the three-cluster solution from earlier on two of the variables, as we do for iris below.
+
+```{r}
+ggplot(attrition_clustered,
+       aes(x = MonthlyIncome, y = YearsAtCompany, color = cluster)) +
+  geom_point(size = 2, alpha = 0.6) +
+  theme_minimal()
+```
+
+There is no visible gap between the clusters. One cluster mostly holds higher-income, longer-tenure employees, but the other two overlap almost completely on these two variables. They differ on other variables that this plot does not show. This overlap is what the low silhouette values predict.
+
+### What good clustering looks like: the iris data
+
+For contrast, consider the built-in `iris` data: 150 flowers with four measurements each. We standardize and run the same diagnostics.
+
+```{r}
+iris_scaled <- scale(iris[, 1:4])
+iris_dist <- dist(iris_scaled)
+
+iris_diagnostics <- map_dfr(2:8, function(k) {
+  model <- kmeans(iris_scaled, centers = k, nstart = 25)
+  tibble(
+    k = k,
+    total_withinss = model$tot.withinss,
+    variation_explained = model$betweenss / model$totss,
+    avg_silhouette = mean(silhouette(model$cluster, iris_dist)[, "sil_width"])
+  )
+})
+
+iris_diagnostics
+```
+
+```{r}
+iris_diagnostics %>%
+  pivot_longer(
+    c(total_withinss, variation_explained, avg_silhouette),
+    names_to = "diagnostic",
+    values_to = "value"
+  ) %>%
+  ggplot(aes(x = k, y = value)) +
+  geom_line() +
+  geom_point(size = 2) +
+  scale_x_continuous(breaks = 2:8) +
+  facet_wrap(~ diagnostic, ncol = 1, scales = "free_y") +
+  labs(x = "Number of clusters, k", y = NULL) +
+  theme_minimal()
+```
+
+The average silhouette is 0.58 at `k = 2` and 0.46 at `k = 3`, much higher than for the employee data. The elbow plot shows its largest drop from `k = 2` to `k = 3` and much smaller improvements after that, so there is a mild elbow around `k = 3`. It is not sharp, but it is more visible than in the employee data. Now we fit three clusters and compare them with the known species, which k-means did not see.
+
+```{r}
+iris_kmeans <- kmeans(iris_scaled, centers = 3, nstart = 25)
+
+table(cluster = iris_kmeans$cluster, species = iris$Species)
+```
+
+```{r}
+iris %>%
+  mutate(cluster = factor(iris_kmeans$cluster)) %>%
+  ggplot(aes(x = Petal.Length, y = Petal.Width, color = cluster)) +
+  geom_point(size = 2, alpha = 0.8) +
+  theme_minimal()
+```
+
+One cluster matches *setosa* exactly, and it is clearly separated from the others. The other two clusters split *versicolor* and *virginica*, which overlap, so some flowers are misassigned. This is why the best silhouette is at `k = 2` (setosa versus everything else) even though there are three species.
+
+Even "good" data are not perfectly separated. The key comparison is that iris has a visible gap between groups and higher silhouettes, while the employee data do not.
+
+# 5. From clusters to business segments: why we need both
+
+## Clustering is mathematical grouping
+
+**Clustering** groups observations that are close according to the variables and distance measure we provide. It can tell us which employees are assigned to the same cluster and where the cluster centers are located.
+
+However, k-means does not know what the groups mean. It does not know that a group should be called “experienced core employees” or “employees who may need onboarding support.” It only knows that observations are mathematically similar.
+
+## Segmentation is interpretation and action
+
+**Segmentation** divides a population into meaningful groups for a purpose. It can use clustering, but it can also use:
+
+- Business rules
+- Subject-matter expertise
+- Demographics
+- Customer value
+- Predicted risk
+- Marketing goals
+- Operational constraints
+
+For example, a business rule might define a customer as a VIP when the customer has spent more than $1,000 and purchased within the last 30 days. That is a segment even though no clustering algorithm was used.
+
+| Question | Method |
+|---|---|
+| Which observations are mathematically similar? | Clustering |
+| What should we call those groups? | Segmentation and interpretation |
+| What action should we take? | Business rules and strategy |
+
+## Why do we need both?
+
+We need clustering because it can discover patterns we did not think to specify in advance. If we begin with business rules only, we may overlook groups that are genuinely different in the data.
+
+We need segmentation because a cluster number is not useful by itself. A manager cannot make a decision based on “Cluster 2” without knowing what that group represents and what action is appropriate.
+
+The practical workflow is:
+
+```text
+K-means clustering
+        ↓
+Cluster profiles
+        ↓
+Meaningful segment names
+        ↓
+Business actions
+```
+
+For example:
+
+```text
+Cluster 1: high income, long tenure, high satisfaction
+        ↓
+Segment: Experienced core employees
+        ↓
+Action: Leadership development and retention opportunities
+```
+
+The cluster was created from mathematical similarity. The segment name and recommended action required human interpretation.
+
+## Segmentation does not have to follow clusters exactly
+
+A business may combine clustering with additional rules. For example:
+
+```text
+K-means cluster: experienced employees
+        +
+High workload and low satisfaction
+        ↓
+Priority retention segment
+```
+
+This can produce a more useful decision category than the cluster alone.
+
+> A cluster describes who is similar. A segment describes what the organization should do with that group.
+
+## Create descriptive segment names
+
+```{r}
+# Replace these example names after inspecting cluster_profiles.
+segment_names <- c(
+  "1" = "Experienced core employees",
+  "2" = "Early-career employees",
+  "3" = "Employees needing additional support"
+)
+
+attrition_segmented <- attrition_clustered %>%
+  mutate(segment = recode(as.character(cluster), !!!segment_names))
+
+table(attrition_segmented$segment, useNA = "ifany")
+```
+
+The names should summarize measurable characteristics and lead to a reasonable action.
+
+## Evaluate the segments
+
+Compare segments using outcomes that were not used to create the clusters:
+
+```{r}
+attrition_segmented %>%
+  group_by(segment) %>%
+  summarise(
+    employees = n(),
+    attrition_rate = mean(Attrition == "Yes"),
+    average_income = mean(MonthlyIncome),
+    average_job_satisfaction = mean(JobSatisfaction),
+    average_years_at_company = mean(YearsAtCompany)
+  )
+```
+
+> Use selected characteristics to create the clusters, then use separate outcomes to evaluate whether the segments differ in meaningful ways.
+
+## Visualize two dimensions
+
+```{r}
+ggplot(attrition_clustered,
+       aes(x = MonthlyIncome, y = YearsAtCompany, color = cluster)) +
+  geom_point(alpha = 0.55) +
+  labs(
+    title = "Employee segments from k-means",
+    subtitle = "The model used ten numeric variables; this plot shows two",
+    x = "Monthly income", y = "Years at company", color = "K-means cluster"
+  ) +
+  theme_minimal()
+```
+
+# 6. Principal components as a second view of similarity
+
+K-means used ten variables at the same time, so we cannot draw the full problem on a two-dimensional page. Principal component analysis (PCA) gives us a useful visual summary.
+
+PCA creates new variables that are weighted combinations of the original variables:
+
+$$PC_1 = w_1X_1 + w_2X_2 + \cdots + w_pX_p.$$
+
+PCA does not create the clusters; it gives us a lower-dimensional view of the data.
+
+```{r}
+pca_model <- prcomp(cluster_variables, center = TRUE, scale. = TRUE)
+summary(pca_model)
+```
+
+```{r}
+pca_variance <- pca_model$sdev^2 / sum(pca_model$sdev^2)
+
+data.frame(
+  component = paste0("PC", seq_along(pca_variance)),
+  proportion_variance = pca_variance,
+  cumulative_variance = cumsum(pca_variance)
+) %>%
+  head(5)
+```
+
+```{r}
+pca_scores <- as.data.frame(pca_model$x) %>%
+  mutate(cluster = attrition_clustered$cluster)
+
+ggplot(pca_scores, aes(x = PC1, y = PC2, color = cluster)) +
+  geom_point(alpha = 0.55) +
+  labs(
+    title = "K-means clusters viewed through principal components",
+    subtitle = "PCA summarizes the same ten variables in two dimensions",
+    x = "Principal component 1", y = "Principal component 2",
+    color = "K-means cluster"
+  ) +
+  theme_minimal()
+```
+
+Interpret the loadings:
+
+```{r}
+round(pca_model$rotation[, 1:2], 2)
+```
+
+Large loadings help us describe a component. If PC1 has large positive loadings for income, total working years, and years at the company, we might describe PC1 as an experience-and-income dimension. The signs are not inherently meaningful because reversing every sign simply reverses the axis.
+
+| Method | What it does |
+|---|---|
+| K-means | Assigns observations to groups |
+| PCA | Creates axes that summarize variation |
+| Segmentation | Interprets groups and connects them to actions |
+
+# 7. Evaluating whether segments are useful
+
+A useful segment should be:
+
+- **Distinct:** Groups differ on important characteristics.
+- **Large enough:** There are enough observations to study or serve.
+- **Stable:** Small changes do not completely change the groups.
+- **Interpretable:** People can describe what makes the segment different.
+- **Actionable:** The organization can take a different action for the segment.
+- **Responsible:** The segment does not create unfair or inappropriate decisions.
+
+K-means can produce clusters even when no meaningful business segments exist. The analyst must decide whether the groups are useful.

@@ -1,0 +1,676 @@
+---
+title: "A/B Testing and Hypothesis Testing"
+subtitle: "A review of the normal distribution, CLT, inference, and randomized experiments"
+author: "167R Class"
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    code-fold: true
+    number-sections: false
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+## Purpose
+
+This lesson reviews the normal distribution, the Central Limit Theorem, standard errors, z-scores, p-values, random assignment, hypothesis testing, and confidence intervals.
+
+The central question is:
+
+> If we change something, did the outcome change because of our change, or could the difference be ordinary random variation?
+
+## 1. Why businesses use A/B tests
+
+Every day, businesses have to decide between options: a new design or the old one, a higher price or the current one. Relying on intuition or on the opinion of the most senior person in the room can lead to costly mistakes, and simply comparing "before" and "after" results can be misleading because other things change over time, such as seasons, promotions, and customer mix.
+
+An A/B test is a simple way to answer the question "Did this change actually cause a difference?" by running a small experiment before committing to a decision. In this lesson, we will see how the idea of an A/B test connects to the sampling distribution, the normal distribution, and hypothesis testing.
+
+Businesses make decisions such as:
+
+- Which website button should we use?
+- Should we change the price?
+- Should we offer free shipping?
+- Should we change an email subject line?
+- Should we redesign the checkout page?
+
+An A/B test creates two versions:
+
+- **A/control:** the existing version;
+- **B/treatment:** the proposed new version.
+
+We randomly assign visitors, customers, stores, or patients to the two groups. We then compare an outcome such as purchases, conversion rate, retention, spending, test score, or defects.
+
+Random assignment makes the groups comparable, on average, before treatment occurs.
+
+The key idea is **causal inference**: A/B testing approximates the question, “What would have happened to these same customers if they had received the other option?”
+
+It is important because it:
+- Replaces opinions and assumptions with evidence
+- Measures real customer behavior rather than survey responses
+- Helps identify which marketing messages, prices, layouts, or promotions work best
+- Reduces the risk of making expensive decisions based on intuition
+- Often produces clear, statistically testable results
+- Encourages continuous improvement
+
+## 2. From an A/B test to a sampling distribution
+
+Imagine that an engineer proposes a new routing system for delivery drivers. The engineer believes the new system will reduce the average delivery time.
+
+We can run an A/B test:
+
+- **A/control:** drivers use the current routing system;
+- **B/treatment:** drivers use the new routing system.
+
+After collecting delivery times, we might see that the treatment group is faster. But a difference in sample averages does not automatically mean that the new system works. Even if the routing system had no effect, the two groups would probably have slightly different averages because we observed samples rather than every possible delivery.
+
+This creates the statistical question:
+
+> Is the difference between the two sample averages larger than we would normally expect from random sampling variation?
+
+That is where the normal distribution and the Central Limit Theorem become useful.
+
+### Why the normal distribution helps
+
+The normal distribution gives us a standard reference for deciding whether a result is ordinary or unusual. If a result is close to the center of the reference distribution, it is easy to explain through ordinary sampling variation. If it is far into a tail, it is less likely under the null hypothesis.
+
+The normal distribution is especially useful for sample means because we can standardize a sample mean using its standard error:
+
+$$
+SE(\bar{X})=\frac{\sigma}{\sqrt{n}}.
+$$
+
+The standardized distance from the null value is:
+
+$$
+z=\frac{\bar{x}-\mu_0}{SE(\bar{X})}.
+$$
+
+This tells us how many standard errors the sample result is from the value predicted by the null hypothesis.
+
+### Why the CLT is so important
+
+The original measurements do not have to be perfectly normal. Delivery times, customer spending, wait times, and purchase amounts may be skewed.
+
+The Central Limit Theorem says that, under appropriate conditions, the distribution of sample means becomes approximately normal as the sample size becomes large. This gives us a common standard for evaluating many hypothesis tests:
+
+1. collect a sample;
+2. calculate a statistic such as a mean or proportion;
+3. measure how far the statistic is from the null value in standard-error units;
+4. use a reference distribution to determine how unusual that distance is.
+
+**The CLT is important because it lets us use one general framework for many different applications, even when the original measurements do not follow a normal distribution.**
+
+### A necessary qualification
+
+The CLT is not a guarantee for every small or poorly behaved sample. Very small samples, extreme skewness, outliers, dependence, or poor sampling can make the approximation unreliable. Sample size must be considered together with the shape and quality of the data.
+
+## 3. From the normal distribution to the t-distribution
+
+In the ideal z-score formula, we know the population standard deviation, sigma. In practice, population variance is almost never known. We usually estimate it using the sample standard deviation, s.
+
+Replacing sigma with s adds uncertainty. The reference distribution is therefore not exactly normal; it is a **t-distribution**.
+
+The one-sample t-statistic is:
+
+$$
+t=\frac{\bar{x}-\mu_0}{s/\sqrt{n}}.
+$$
+
+The t-distribution is centered at zero like the standard normal distribution, but it has heavier tails for small samples. Its degrees of freedom for a one-sample mean test are:
+
+$$
+df=n-1.
+$$
+
+As the sample size increases, the t-distribution converges to the standard normal distribution. With more than about 30 observations, the difference is often small enough for introductory work, although n > 30 is a rule of thumb—not a universal guarantee.
+
+::: {.callout-warning}
+## Important Project 1 reminder
+
+The commonly used n > 30 rule is partly important because the t-distribution becomes close to the normal distribution as the degrees of freedom increase. It is also connected to the CLT and the reliability of the sampling-distribution approximation. It is not a magic cutoff. Strong skewness, extreme outliers, dependence, or a non-representative sample can still cause problems.
+:::
+
+Because population variance is usually unknown, this lesson will use `t.test()` for means. Base R does not have a built-in `z.test()` function. Some additional packages provide one, but `t.test()` is the standard base-R function for a one-sample mean when the population standard deviation is not known.
+
+For proportions, we will use `prop.test()`, which uses a large-sample approximation for a binomial proportion.
+
+## 4. From a t-score to a p-value
+
+The logic is the same as with a z-score. We calculate how far our sample statistic is from the null value, then find the area in the relevant tail of the reference distribution.
+
+For a left-tailed t-test:
+
+$$
+p=P(T_{df}\le t_{observed}).
+$$
+
+For a right-tailed t-test:
+
+$$
+p=P(T_{df}\ge t_{observed}).
+$$
+
+For a two-tailed t-test:
+
+$$
+p=2P(T_{df}\ge |t_{observed}|).
+$$
+
+In R, use `pt()` for a t-distribution:
+
+```{r}
+pt(-2, df = 30)
+pt(2, df = 30, lower.tail = FALSE)
+2 * pt(abs(2), df = 30, lower.tail = FALSE)
+```
+
+### How the sample becomes evidence
+
+The null hypothesis gives us a reference distribution centered at the null value. We use the sample to see how far our result is from that center. A result close to the middle is common under the null hypothesis. A result far into a tail is unusual under the null hypothesis.
+
+The tail area is the p-value:
+
+> The probability of observing a result at least as extreme as ours, assuming the null hypothesis is true.
+
+The farther the observed t-score is from zero, the smaller the tail area becomes.
+
+### P-values and Type I error
+
+If the null hypothesis is actually true, rejecting it because a statistic happens to fall in an extreme rejection region is a Type I error.
+
+Alpha defines the size of that rejection region before looking at the data. The p-value tells us how extreme our actual result is. Alpha gives us a decision rule; the p-value gives us more detail.
+
+The p-value is not the probability that the null hypothesis is true, the probability that the result happened by chance, or the size of the effect.
+
+### Visualizing a p-value
+
+The shaded tail is the p-value. It represents results at least as extreme as the observed statistic under the null distribution.
+
+```{r}
+df <- 63
+t_observed <- -2.2
+x <- seq(-4, 4, length.out = 1000)
+y <- dt(x, df = df)
+
+plot(
+  x, y,
+  type = "l",
+  lwd = 2,
+  main = "Left-tailed p-value",
+  xlab = "t statistic under H0",
+  ylab = "Density"
+)
+
+tail_x <- x[x <= t_observed]
+polygon(
+  c(tail_x, t_observed),
+  c(dt(tail_x, df = df), 0),
+  col = "tomato",
+  border = NA
+)
+
+abline(v = t_observed, col = "blue", lwd = 2, lty = 2)
+text(
+  t_observed,
+  0.05,
+  labels = "observed t",
+  pos = 2,
+  col = "blue"
+)
+```
+
+## 5. Hypothesis testing: five steps
+
+### Step 1: State the claim
+
+For a mean:
+
+$$
+H_0:\mu=\mu_0
+$$
+
+$$
+H_A:\mu>\mu_0,\quad \mu<\mu_0,\quad\text{or}\quad\mu\ne\mu_0.
+$$
+
+For a proportion:
+
+$$
+H_0:p=p_0
+$$
+
+$$
+H_A:p>p_0,\quad p<p_0,\quad\text{or}\quad p\ne p_0.
+$$
+
+### Step 2: Pick the statistic and alpha
+
+For a mean when the population standard deviation is unknown, use a t-statistic:
+
+$$
+t=\frac{\bar{x}-\mu_0}{s/\sqrt{n}}.
+$$
+
+In R, the usual function is:
+
+```{r}
+# General form:
+# t.test(x, mu = mu_0, alternative = "less")
+```
+
+For a one-sample proportion, use:
+
+$$
+z=\frac{\hat{p}-p_0}
+{\sqrt{p_0(1-p_0)/n}}.
+$$
+
+In R:
+
+```{r}
+# General form:
+# prop.test(
+#   x = successes,
+#   n = trials,
+#   p = p_0,
+#   alternative = "greater",
+#   correct = FALSE
+# )
+```
+
+The `t.test()` and `prop.test()` functions calculate the test statistic, p-value, and confidence interval for us. We still need to choose the correct hypotheses, alternative direction, and practical interpretation.
+
+Choose alpha before looking at the result. A common choice is alpha = 0.05.
+
+Alpha is the probability of rejecting the null hypothesis when it is actually true. This is a Type I error.
+
+### Step 2.1: T-test assumptions
+
+For a t-test, the main assumptions are:
+
+1. **The outcome is quantitative.**
+   The variable being tested should be numerical, such as delivery time, test score, income, or weight.
+
+2. **Observations are independent.**
+   One observation should not influence another.
+
+   For example, if testing delivery times, each driver or delivery should represent an independent observation. Repeated measurements from the same person are not independent unless using a paired t-test.
+
+3. **The sample is randomly selected or reasonably representative.**
+   A random sample helps us generalize from the sample to the population.
+
+4. **The population is approximately normal, or the sample is large enough.**
+   The original data do not need to be perfectly normal. The important question is whether the sampling distribution of the mean is approximately normal.
+
+   A sample size greater than 30 is often used as a rough guideline, but the required sample size depends on skewness and outliers:
+
+   - Mildly skewed data: a moderate sample may be sufficient.
+   - Strongly skewed data or extreme outliers: a larger sample may be needed.
+   - Small sample with severe skewness: a t-test may be unreliable.
+
+5. **There are no extreme outliers.**
+   The mean and standard deviation are sensitive to outliers. A single unusually large or small observation can strongly affect the t-statistic.
+
+### Step 3: Gather the numbers
+
+Collect the data using a reasonable sampling or experimental design. Calculate or obtain the statistic, standard error, test statistic, and p-value.
+
+For a mean, use `t.test()` when the population standard deviation is unknown. For a proportion, use `prop.test()`.
+
+### Step 4: Make a conclusion
+
+- **Reject H0:** sufficient evidence against the null.
+- **Fail to reject H0:** insufficient evidence against the null.
+
+Avoid saying “accept the null.” A non-significant result does not prove that the null is true.
+
+### Step 5: Report the p-value and practical result
+
+Report the p-value, direction, and size of the observed effect. Statistical significance and practical importance are different questions.
+
+Alpha gives us a preselected decision rule. For example, with alpha = 0.05, we reject H0 when the p-value is below 0.05. The p-value gives more information than the words “reject” or “fail to reject.” A p-value of 0.049 and a p-value of 0.0001 both lead to rejection at alpha = 0.05, but the second result is much farther into the tail of the null distribution.
+
+For that reason, many reports simply display the p-value, along with the estimated effect and a confidence interval. Readers can compare the p-value with their chosen alpha level and judge how strong the evidence is.
+
+## 6. Example: an A/B test for a population mean
+
+An engineer proposes a new routing system for delivery drivers. The engineer believes the new system will reduce average delivery time below 30 minutes.
+
+We randomly assign drivers to two groups:
+
+- **A/control:** current routing system;
+- **B/treatment:** new routing system.
+
+In this example, we focus on the treatment group and compare it with the 30-minute benchmark from the control process. The treatment group has:
+
+- sample mean: $\bar{x}=28.2$ minutes;
+- sample standard deviation: $s=4.8$ minutes;
+- sample size: $n=64$;
+- significance level: $\alpha=0.05$.
+
+The raw data would normally contain the 64 individual delivery times. Because this lesson gives summary statistics, the following code creates an illustrative vector with exactly this mean and sample standard deviation. In a real analysis, use the actual delivery-time vector.
+
+### Step 1: State the hypotheses
+
+The engineer predicts a reduction:
+
+$$
+H_0:\mu=30
+$$
+
+$$
+H_A:\mu<30.
+$$
+
+This is a left-tailed test.
+
+### Step 2: Calculate the test statistic
+
+The standard error is:
+
+$$
+SE=\frac{s}{\sqrt{n}}=\frac{4.8}{\sqrt{64}}=0.6.
+$$
+
+The t-statistic is:
+
+$$
+t=\frac{28.2-30}{0.6}=-3.00.
+$$
+
+The degrees of freedom are:
+
+$$
+df=n-1=63.
+$$
+
+The sample mean is 3 standard errors below the null value.
+
+```{r}
+set.seed(167)
+
+delivery_times <- 28.2 +
+  4.8 * as.numeric(scale(qnorm(ppoints(64))))
+
+mean(delivery_times)
+sd(delivery_times)
+
+delivery_test <- t.test(
+  delivery_times,
+  mu = 30,
+  alternative = "less"
+)
+
+delivery_test
+```
+
+The important values from `t.test()` are:
+
+- t-statistic: approximately -3.00;
+- degrees of freedom: 63;
+- p-value: approximately 0.0018.
+
+### Step 3: Interpret the p-value
+
+The p-value is the probability of observing a t-statistic of -3.00 or lower if the true average delivery time were actually 30 minutes.
+
+Because the p-value is much smaller than 0.05, the result is very unusual under the null hypothesis.
+
+### Step 4: Conclusion
+
+There is statistically significant evidence that the new routing system reduces average delivery time below 30 minutes.
+
+A complete report might say:
+
+> Drivers using the new routing system had a mean delivery time of 28.2 minutes with a sample standard deviation of 4.8 minutes. A one-sample left-tailed t-test produced t = -3.00 with 63 degrees of freedom and p approximately 0.0018. We reject the null hypothesis and conclude that the new routing system provides evidence of a reduction in average delivery time.
+
+## 7. Example: an A/B test for a population proportion
+
+An existing website has a historical conversion rate of 10%. A new landing page is shown to 1,000 randomly selected visitors, and 125 purchase.
+
+The observed conversion rate is:
+
+$$
+\hat{p}=\frac{125}{1000}=0.125.
+$$
+
+### Step 1: Hypotheses
+
+The company wants to know whether the new page improves conversion:
+
+$$
+H_0:p=0.10
+$$
+
+$$
+H_A:p>0.10.
+$$
+
+This is a right-tailed test.
+
+### Step 2: Calculate the test statistic and p-value with `prop.test()`
+
+For a one-sample proportion, `prop.test()` uses a large-sample approximation. It reports a chi-squared statistic. Without continuity correction, that statistic is approximately the square of the corresponding z-statistic.
+
+```{r}
+conversion_test <- prop.test(
+  x = 125,
+  n = 1000,
+  p = 0.10,
+  alternative = "greater",
+  correct = FALSE
+)
+
+conversion_test
+```
+
+The underlying standardized result is approximately:
+
+$$
+z=\frac{0.125-0.10}
+{\sqrt{0.10(0.90)/1000}}
+\approx2.64.
+$$
+
+The corresponding chi-squared statistic is approximately:
+
+$$
+2.64^2\approx6.94.
+$$
+
+The p-value is approximately 0.0042, so reject H0.
+
+#### With continuity correction
+
+The z-statistic can also include a continuity correction, which adjusts for using a continuous normal distribution to approximate a discrete count. The observed difference is moved toward the null value by $\frac{1}{2n}$:
+
+$$
+z_{cc}=\frac{|\hat{p}-p_0|-\frac{1}{2n}}
+{\sqrt{p_0(1-p_0)/n}}
+=\frac{0.025-0.0005}{\sqrt{0.10(0.90)/1000}}
+\approx2.58.
+$$
+
+The right-tailed p-value comes from the standard normal distribution:
+
+```{r}
+z_cc <- (0.125 - 0.10 - 1 / (2 * 1000)) /
+  sqrt(0.10 * 0.90 / 1000)
+
+z_cc
+
+pnorm(z_cc, lower.tail = FALSE)
+```
+
+This matches `prop.test()` with the default `correct = TRUE`, which reports $z_{cc}^2\approx6.67$ and a p-value of approximately 0.0049:
+
+```{r}
+prop.test(
+  x = 125,
+  n = 1000,
+  p = 0.10,
+  alternative = "greater",
+  correct = TRUE
+)
+```
+
+The corrected p-value (0.0049) is slightly larger than the uncorrected one (0.0042), so the correction is a bit more conservative. With $n=1000$, both lead to the same decision: reject H0.
+
+### Step 3: Conclusion
+
+There is statistically significant evidence that the new page has a conversion rate greater than 10%. The observed increase is 2.5 percentage points.
+
+A complete report might say:
+
+> The new page converted 125 of 1,000 visitors, or 12.5%. A one-sided proportion test produced a standardized statistic of approximately 2.64, equivalent to a chi-squared statistic of approximately 6.94, with p approximately 0.0042. We reject the null hypothesis and conclude that the data provide evidence that the new page improves conversion.
+
+## 8. From a one-group test to an A/B test
+
+A stronger design runs both versions at the same time:
+
+| Group | Visitors | Purchases | Rate |
+|---|---:|---:|---:|
+| A/control | 1,000 | 100 | 10.0% |
+| B/treatment | 1,000 | 125 | 12.5% |
+
+The estimated lift is:
+
+$$
+\hat{p}_B-\hat{p}_A=0.125-0.100=0.025.
+$$
+
+The hypotheses are:
+
+$$
+H_0:p_B-p_A=0
+$$
+
+$$
+H_A:p_B-p_A>0.
+$$
+
+```{r}
+x_control <- 100
+n_control <- 1000
+x_treatment <- 125
+n_treatment <- 1000
+
+rate_control <- x_control / n_control
+rate_treatment <- x_treatment / n_treatment
+
+ab_test <- prop.test(
+  x = c(x_treatment, x_control),
+  n = c(n_treatment, n_control),
+  alternative = "greater",
+  correct = FALSE
+)
+
+rate_treatment - rate_control
+ab_test
+```
+
+The A/B test asks:
+
+> What would have happened to comparable visitors if they had seen the other page?
+
+Random assignment makes the control group a reasonable estimate of that counterfactual, on average.
+
+## 9. Confidence intervals
+
+A hypothesis test asks whether the data are inconsistent with a particular null value. A confidence interval gives a range of plausible values.
+
+For a mean when the population standard deviation is unknown, use the t-distribution:
+
+$$
+\bar{x}\pm t^*\frac{s}{\sqrt{n}},
+$$
+
+where the critical value uses `n - 1` degrees of freedom.
+
+For the delivery example, the 95% two-sided interval is obtained with:
+
+```{r}
+delivery_ci_test <- t.test(
+  delivery_times,
+  mu = 30,
+  alternative = "two.sided",
+  conf.level = 0.95
+)
+
+delivery_ci_test$conf.int
+```
+
+A careful interpretation is:
+
+> Using this method, we are 95% confident that the population mean delivery time is between approximately 30.02 and 32.38 minutes.
+
+### Confidence interval for a proportion
+
+Use `prop.test()` to obtain the confidence interval for a proportion:
+
+```{r}
+conversion_ci_test <- prop.test(
+  x = 125,
+  n = 1000,
+  correct = FALSE
+)
+
+conversion_ci_test$conf.int
+```
+
+The interval is approximately 10.45% to 14.55%, depending on the exact method and continuity-correction setting.
+
+### Confidence interval for the A/B lift
+
+```{r}
+p_a <- 100 / 1000
+p_b <- 125 / 1000
+n_a <- 1000
+n_b <- 1000
+
+lift <- p_b - p_a
+
+se_lift <- sqrt(
+  p_a * (1 - p_a) / n_a +
+    p_b * (1 - p_b) / n_b
+)
+
+lift_ci <- lift + c(-1, 1) * qnorm(0.975) * se_lift
+
+lift
+lift_ci
+```
+
+The interval describes plausible values for the population improvement from the new page.
+
+## 10. Statistical versus practical significance
+
+With a very large sample, a tiny effect can be statistically significant. With a small sample, a meaningful effect may fail to reach statistical significance.
+
+For an A/B test, report:
+
+- control rate;
+- treatment rate;
+- absolute lift;
+- relative lift;
+- confidence interval;
+- p-value;
+- sample size;
+- practical recommendation.
+
+Always ask:
+
+1. Is the result unlikely under the null?
+2. Is the effect large enough to matter?
+
+## Next lesson
+
+The next lesson begins with an important limitation:
+
+> What do we do when we cannot randomly assign treatment?
+
+That question leads to observational data, confounding, potential outcomes, matching, synthetic control, meta-learners, and counterfactual modeling.
+
