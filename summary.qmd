@@ -113,7 +113,7 @@ models |> transmute(Model = model, AIC = round(AIC, 1), `Test AUC` = round(test_
                     `Test accuracy` = percent(test_accuracy, 0.1)) |> tbl()
 ```
 
-My first model had **severe multicollinearity**: on the log scale total spend ≈ trips + average basket, and the VIFs were 75 to 270. Dropping spend brought every VIF under 5 at no cost in AUC. **Adding the clusters did not help** (AIC rose, AUC fell slightly), because they were built from the same behavior. **PCA scores alone did worse** (0.89), since PCA is not chosen to predict return. Recency is the dominant predictor, and more trips lower the risk. Demographics exist only for 801 households, 99.8% of whom returned, so they could not be tested as predictors.
+My first model had **severe multicollinearity**: on the log scale total spend ≈ trips + average basket, and the VIFs were 73 to 270. Dropping spend brought every VIF under 5 at no cost in AUC. **Adding the clusters did not help** (AIC rose, AUC fell slightly), because they were built from the same behavior. **PCA scores alone did worse** (0.89), since PCA is not chosen to predict return. Recency is the dominant predictor, and more trips lower the risk. Demographics exist only for 801 households, 99.8% of whom returned, so they could not be tested as predictors.
 
 ## Limitations
 
@@ -122,5 +122,33 @@ My first model had **severe multicollinearity**: on the log scale total spend �
 - The clusters are slices of a continuum (silhouette ≈ 0.2), not sharply separated types.
 - The allocation depends on judgment about how responsive each segment is. The A/B holdout is how to check and revise it.
 - One year of data, so holiday seasonality is mixed into the holdout.
+
+## AI assistance and prompts
+
+I used AI to help me interpret the PCA, justify k, and check my logistic regression. These are the prompts I used, as written.
+
+**1. Interpreting the PCA loadings**
+
+> Explain PCA loadings for 12 customer-behavior variables. Can you help me interpret PC1 and PC2 in business terms? Why does recency load opposite to spend?
+
+*Follow-up:* I asked whether something was wrong because high-value customers have negative PC1 scores. Nothing was: a component's sign is arbitrary. I described PC1 as an engagement/value axis, noted that a low score means high value, and log-transformed spend and counts so a few $15K households don't dominate.
+
+**2. Choosing k**
+
+> My silhouette score is highest at k = 2 (0.33) but flat around 0.2 for k = 3 to 8. How do I justify choosing k = 4?
+
+*Follow-up:* I asked whether a silhouette of 0.2 means the clusters aren't real. I justified k = 4 because it separates how people shop, not just how much, and added a 10-seed rerun that gave the same groups every time. I call the clusters slices of a continuum, not natural types.
+
+**3. Multicollinearity**
+
+> logistic regression includes log spend, log trips and log average basket. None of them are significant, but spend obviously matters. Is this all good?
+
+*Follow-up:* I asked whether to add the clusters or PCA scores. The VIFs were 73–270 because spend ≈ trips × basket. I dropped spend (all VIFs under 5, same AUC). Clusters made AIC worse and PCA scores alone lowered AUC to 0.89, so my final model uses the behavior features only.
+
+**4. The recency coefficient**
+
+> Why is my recency coefficient positive? Shouldn't longer since the last visit lower the chance of returning?
+
+*Follow-up:* I asked for a fix. `glm` was modeling *not* returning because of my factor-level order, so I added a note that the coefficients are for the odds of leaving.
 
 Code, the full HTML report and data steps: [github.com/babaJaan01/project-3](https://github.com/babaJaan01/project-3).

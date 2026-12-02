@@ -1,6 +1,6 @@
 # Customer Segmentation, Retention and a $1 Million Marketing Plan
 
-## [Read the final report (4-page PDF)](docs/customer_segmentation_project.pdf)
+## [Read the final report (5-page PDF)](docs/customer_segmentation_project.pdf)
 
 [Download the PDF directly](https://github.com/babaJaan01/project-3/raw/refs/heads/main/docs/customer_segmentation_project.pdf) · [Full HTML report with all code (download to view)](docs/customer_segmentation_project.html) · [Quarto source](customer_segmentation_project.qmd)
 
@@ -16,6 +16,7 @@ The PDF is my summary argument: the budget, the segments and how I got there. Th
 | Segments: profiles, labels and actions | 2 |
 | Features, PCA, choosing k | 3 |
 | Logistic regression, multicollinearity, limitations | 3–4 |
+| AI prompts | 4–5 |
 
 The full HTML report adds the feature code, the PCA loadings table, cluster stability, coefficients, the ROC curve, the confusion matrix and the VIF table.
 
@@ -49,7 +50,7 @@ Core Loyal has the highest return rate but does not get the most money: those ho
 | Product rollup | Department and brand (national vs. private) | Readable signals: breadth of shopping and price sensitivity. | Manufacturer was dropped as too granular. |
 | Transform | Log of skewed counts/dollars, then scale | Otherwise PCA describes a few $15K households. | Log scale makes coefficients less direct to read. |
 | k | 4 | Smallest k that separates *how* people shop, not only how much. | Silhouette ≈ 0.2: slices of a continuum, not sharp types. |
-| Regression features | Dropped total spend | Spend ≈ trips × basket, so VIFs were 75–270. Without it, all are < 5 with the same AUC. | Spend still shows up indirectly through trips and basket. |
+| Regression features | Dropped total spend | Spend ≈ trips × basket, so VIFs were 73–270. Without it, all are < 5 with the same AUC. | Spend still shows up indirectly through trips and basket. |
 | Demographics | Profiling only | Only 801 households have them, and 99.8% returned. | They describe the core segment, not the at-risk one. |
 
 ![PCA loadings](figures/pca_loadings.png)
@@ -89,4 +90,36 @@ Everything is on `main`, with one commit per stage:
 
 ## AI assistance
 
-<!-- TODO: add the prompts you used, as in Project 2 -->
+I used AI to help me interpret the PCA, justify k, and check my logistic regression. These are the prompts I used (also in the PDF). Each one maps to a part of the report.
+
+#### 1. Interpreting the PCA loadings (Part 3)
+
+> Explain PCA loadings for 12 customer-behavior variables. Can you help me interpret PC1 and PC2 in business terms? Why does recency load opposite to spend?
+
+**Follow-up I asked:** "High-value customers have negative PC1 scores. Is something wrong?"
+
+**What changed:** Nothing was wrong: the sign of a principal component is arbitrary. I described PC1 as an engagement/value axis and added a note that a low PC1 score means high value. I also log-transformed spend and the count variables before PCA, so a few $15K households don't dominate the components.
+
+#### 2. Choosing k (Part 4)
+
+> My silhouette score is highest at k = 2 (0.33) but flat around 0.2 for k = 3 to 8. How do I justify choosing k = 4?
+
+**Follow-up I asked:** "Does a silhouette of 0.2 mean my clusters aren't real? How can I show they're at least stable?"
+
+**What changed:** I justified k = 4 by business usefulness: it is the smallest k that separates *how* people shop, not just *how much*. I added a stability check that reruns k-means with 10 different seeds, and it gave the same groups every time. The report calls the clusters "slices of a continuum," not natural types.
+
+#### 3. Multicollinearity in the logistic regression (Part 6)
+
+> logistic regression includes log spend, log trips and log average basket. None of them are significant, but spend obviously matters. Is this all good?
+
+**Follow-up I asked:** "Should I add the clusters or the PCA scores to the model to improve it?"
+
+**What changed:** The VIFs were 73–270, because spend ≈ trips × basket. Dropping spend brought every VIF under 5 with the same AUC. Adding the clusters made AIC worse, and the PCA scores alone lowered the AUC to 0.89, so my final model uses only the behavior features.
+
+#### 4. The recency coefficient (Part 6)
+
+> Why is my recency coefficient positive? Shouldn't longer since the last visit lower the chance of returning?
+
+**Follow-up I asked:** "Please fix"
+
+**What changed:** It turned out `glm` was modeling *not* returning, because of how I ordered the factor levels. I added a note explaining that the coefficients are for the odds of leaving, so a positive recency coefficient means a longer gap raises the risk of leaving.
